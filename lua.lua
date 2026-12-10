@@ -14,7 +14,6 @@ local genv = getgenv()
 
 if genv.__LUAU_VANGUARD_STOP then pcall(genv.__LUAU_VANGUARD_STOP) end
 
-local ADMIN_USER = "odioafede4"
 local VALID_KEYS = {
 	["KEY-OWNER"] = true,
 	["KEY-WAA"] = true,
@@ -143,44 +142,6 @@ if not _ok() then
 	if not passed then return end
 end
 
-local LOGS = { lines = {}, max = 80 }
-local function log(msg)
-	local line = os.date("%H:%M:%S") .. " · " .. tostring(msg)
-	LOGS.lines[#LOGS.lines + 1] = line
-	if #LOGS.lines > LOGS.max then
-		table.remove(LOGS.lines, 1)
-	end
-	print("[LV]", msg)
-end
-
--- Contador de usos del script (solo quien ejecuta el hub)
-local USER_STATS = { total = 0, session = os.clock(), pinged = false }
-task.spawn(function()
-	task.wait(1.5)
-	local ok, body = pcall(function()
-		return game:HttpGet("https://api.countapi.xyz/hit/luau-vanguard/hub-v123")
-	end)
-	if ok and type(body) == "string" then
-		local n = tonumber(body:match('"value"%s*:%s*(%d+)'))
-		if n then
-			USER_STATS.total = n
-			USER_STATS.pinged = true
-			if log then log("script users (total hits)=" .. tostring(n)) end
-		end
-	end
-end)
-local function refreshUserCount()
-	local ok, body = pcall(function()
-		return game:HttpGet("https://api.countapi.xyz/get/luau-vanguard/hub-v123")
-	end)
-	if ok and type(body) == "string" then
-		local n = tonumber(body:match('"value"%s*:%s*(%d+)'))
-		if n then USER_STATS.total = n; USER_STATS.pinged = true; return n end
-	end
-	return USER_STATS.total
-end
-
-
 local conns = {}
 local function C(sig, fn)
 	local ok, c = pcall(function() return sig:Connect(fn) end)
@@ -196,7 +157,9 @@ local function safeParent(inst)
 end
 
 local ESP = { hl = false, box = false, pulse = true, name = false, color = Color3.fromRGB(120, 180, 255), streamer = true, range = 500 }
-local TRIGGER = { on = false, delay = 0, last = 0, aim = true, macroTool1 = false, autoMouse = false, mouseSmooth = 0.35, wallcheck = true }
+local TRIGGER = { on = true, delay = 0, last = 0, aim = true, macroTool1 = false, autoMouse = true, mouseSmooth = 0.55, wallcheck = false, autoShot = true }
+local MOBILE = { on = true, mx = 0, my = 0, touching = false, radius = 80 }
+local IS_MOBILE = UIS.TouchEnabled -- Delta / touch = mobile path
 local MOVE = { speed = false, speedVal = 28, infJump = false, noclip = false, jump = false, jumpVal = 50, fly = false, flySpeed = 60, silent = true, baseSpeed = 16 }
 local VIS = { fullbright = false, fov = 70, nofog = false }
 local UTIL = { antiafk = false, autores = false }
@@ -228,6 +191,35 @@ local QUEUE = {
 
 local savedLight = {}
 local LOCK_T1, LOCK_T2 = nil, nil
+
+task.defer(function()
+	local cam = workspace.CurrentCamera
+	if cam then
+		MOBILE.mx = cam.ViewportSize.X / 2
+		MOBILE.my = cam.ViewportSize.Y / 2
+	end
+end)
+
+-- Touch = mouse virtual (Delta mobile)
+C(UIS.InputBegan, function(input, gp)
+	if input.UserInputType == Enum.UserInputType.Touch then
+		MOBILE.touching = true
+		MOBILE.mx, MOBILE.my = input.Position.X, input.Position.Y
+	end
+end)
+C(UIS.InputChanged, function(input, gp)
+	if input.UserInputType == Enum.UserInputType.Touch then
+		MOBILE.touching = true
+		MOBILE.mx, MOBILE.my = input.Position.X, input.Position.Y
+	end
+end)
+C(UIS.InputEnded, function(input)
+	if input.UserInputType == Enum.UserInputType.Touch then
+		MOBILE.touching = false
+	end
+end)
+
+
 
 local enemyIds, enemyNames, allyIds, allyNames = {}, {}, {}, {}
 local haveTeams = false
@@ -332,7 +324,7 @@ local function lockSlots()
 	local tools = getTools()
 	if #tools >= 2 then
 		LOCK_T1, LOCK_T2 = tools[1].Name, tools[2].Name
-		log("Tools T1=" .. tostring(LOCK_T1) .. " T2=" .. tostring(LOCK_T2))
+		print("[Vanguard] T1=", LOCK_T1, "T2=", LOCK_T2)
 	elseif #tools == 1 and not LOCK_T1 then
 		LOCK_T1 = tools[1].Name
 	end
@@ -346,6 +338,7 @@ local function getEquipped()
 	end
 end
 
+
 local function canCombat()
 	lockSlots()
 	local eq = getEquipped()
@@ -353,6 +346,85 @@ local function canCombat()
 	if LOCK_T1 and eq.Name == LOCK_T1 then return false end
 	return eq.Name == LOCK_T2
 end
+
+-- ===== MOBILE AIM CORE (Delta) =====
+local function getCam()
+	return workspace.CurrentCamera
+end
+
+local function screenCenter()
+	local cam = getCam()
+	if not cam then return Vector2.new(200, 200) end
+	return cam.ViewportSize / 2
+end
+
+local function partScreen(part)
+	local cam = getCam()
+	if not cam or not part then return end
+	local sp, on = cam:WorldToViewportPoint(part.Position)
+	if not on or sp.Z <= 0 then return end
+	return Vector2.new(sp.X, sp.Y), sp.Z
+end
+
+local function aimCameraTo(part, strength)
+	local cam = getCam()
+	if not cam or not part then return end
+	strength = math.clamp(strength or 0.55, 0.1, 1)
+	local origin = cam.CFrame.Position
+	local want = (part.Position - origin)
+	if want.Magnitude < 0.05 then return end
+	local look = cam.CFrame.LookVector
+	local blended = look:Lerp(want.Unit, strength)
+	cam.CFrame = CFrame.lookAt(origin, origin + blended)
+end
+
+local function moveVirtualCursorTo(part)
+	local sp = partScreen(part)
+	if not sp then return end
+	MOBILE.mx, MOBILE.my = sp.X, sp.Y
+	local m = UIS:GetMouseLocation()
+	local delta = (sp - Vector2.new(m.X, m.Y)) * math.clamp(TRIGGER.mouseSmooth, 0.15, 1)
+	pcall(function()
+		if mousemoverel then
+			mousemoverel(delta.X, delta.Y)
+		elseif mousemoveabs then
+			mousemoveabs(sp.X, sp.Y)
+		else
+			-- VIM absolute move (mobile)
+			VIM:SendMouseMoveEvent(sp.X, sp.Y, game)
+		end
+	end)
+end
+
+local function mobileClick()
+	local cam = getCam()
+	local x, y = MOBILE.mx, MOBILE.my
+	if cam then
+		local c = cam.ViewportSize / 2
+		-- si no hay pos, centro
+		if not x or x == 0 then x, y = c.X, c.Y end
+	end
+	pcall(function()
+		if mouse1click then mouse1click() return end
+		if mouse1press and mouse1release then
+			mouse1press()
+			task.wait(0.02)
+			mouse1release()
+			return
+		end
+		VIM:SendMouseButtonEvent(x, y, 0, true, game, 1)
+		task.wait(0.02)
+		VIM:SendMouseButtonEvent(x, y, 0, false, game, 1)
+	end)
+end
+
+local function targetOnCrosshair(part, radius)
+	local sp = partScreen(part)
+	if not sp then return false end
+	local c = screenCenter()
+	return (sp - c).Magnitude <= (radius or MOBILE.radius or 80)
+end
+
 
 local holder = Instance.new("Folder")
 holder.Name = "VG_ESP"
@@ -654,21 +726,73 @@ local function moveMouseTo(part)
 	if not cam or not part then return end
 	local sp, on = cam:WorldToViewportPoint(part.Position)
 	if not on or sp.Z <= 0 then return end
-	local m = UIS:GetMouseLocation()
-	local delta = (Vector2.new(sp.X, sp.Y) - m) * math.clamp(TRIGGER.mouseSmooth, 0.05, 1)
-	pcall(function()
-		if mousemoverel then mousemoverel(delta.X, delta.Y)
-		elseif mousemoveabs then mousemoveabs(m.X + delta.X, m.Y + delta.Y) end
-	end)
+	local target = Vector2.new(sp.X, sp.Y)
+	-- movil: mas agresivo para que el tiro vaya al enemigo (killcam ve camara)
+	local smooth = math.clamp(TRIGGER.mouseSmooth, 0.2, 1)
+	if IS_MOBILE or UIS.TouchEnabled then
+		smooth = math.max(smooth, 0.7)
+	end
+
+	-- siempre actualiza cursor virtual al enemigo
+	local cur = Vector2.new(MOBILE.mx or target.X, MOBILE.my or target.Y)
+	local nxt = cur:Lerp(target, smooth)
+	MOBILE.mx, MOBILE.my = nxt.X, nxt.Y
+
+	-- camara al enemigo (esto es lo que ve killcam)
+	if TRIGGER.aim or TRIGGER.autoMouse then
+		local origin = cam.CFrame.Position
+		local want = (part.Position - origin)
+		if want.Magnitude > 0.05 then
+			local look = cam.CFrame.LookVector
+			local str = (IS_MOBILE or UIS.TouchEnabled) and math.clamp(smooth + 0.25, 0.5, 1) or smooth
+			local blended = look:Lerp(want.Unit, str)
+			cam.CFrame = CFrame.lookAt(origin, origin + blended)
+		end
+	end
+
+	-- PC: mueve mouse real
+	if not (IS_MOBILE or UIS.TouchEnabled) then
+		local m = UIS:GetMouseLocation()
+		local delta = (target - m) * smooth
+		pcall(function()
+			if mousemoverel then mousemoverel(delta.X, delta.Y)
+			elseif mousemoveabs then mousemoveabs(target.X, target.Y) end
+		end)
+	else
+		-- movil: VIM mueve el "cursor" al punto del enemigo
+		pcall(function()
+			VIM:SendMouseMoveEvent(MOBILE.mx, MOBILE.my, game)
+		end)
+	end
+end
+
+local function getAimPos()
+	-- mouse virtual movil: donde tocas; si no, centro pantalla (auto shot)
+	if IS_MOBILE or UIS.TouchEnabled then
+		if MOBILE.touching then
+			return Vector2.new(MOBILE.mx, MOBILE.my)
+		end
+		local cam = workspace.CurrentCamera
+		if cam then return cam.ViewportSize / 2 end
+		return Vector2.new(MOBILE.mx, MOBILE.my)
+	end
+	return UIS:GetMouseLocation()
 end
 
 local function click()
 	pcall(function()
+		local m = getAimPos()
+		-- movil: VIM / touch tap (no forzar APIs de PC)
+		if IS_MOBILE or UIS.TouchEnabled then
+			VIM:SendMouseButtonEvent(m.X, m.Y, 0, true, game, 1)
+			task.wait(0.02)
+			VIM:SendMouseButtonEvent(m.X, m.Y, 0, false, game, 1)
+			return
+		end
 		if mouse1click then mouse1click() return end
 		if mouse1press and mouse1release then
 			mouse1press(); task.wait(0.012); mouse1release(); return
 		end
-		local m = UIS:GetMouseLocation()
 		VIM:SendMouseButtonEvent(m.X, m.Y, 0, true, game, 1)
 		task.wait(0.012)
 		VIM:SendMouseButtonEvent(m.X, m.Y, 0, false, game, 1)
@@ -709,25 +833,70 @@ local function equipTool2()
 	end
 end
 
+local function enemyNearAim()
+	-- ¿enemigo cerca del mouse virtual / centro? (trigger movil)
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	local aim = getAimPos()
+	local bestPlr, bestPart, bestD = nil, nil, MOBILE.radius
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= lp and isEnemy(plr) then
+			local ch = plr.Character
+			local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+			if hum and hum.Health > 0 then
+				local part = closestPart(ch)
+				if part and canSee(part) then
+					local sp, on = cam:WorldToViewportPoint(part.Position)
+					if on and sp.Z > 0 then
+						local d = (Vector2.new(sp.X, sp.Y) - aim).Magnitude
+						if d < bestD then
+							bestD, bestPlr, bestPart = d, plr, part
+						end
+					end
+				end
+			end
+		end
+	end
+	return bestPlr, bestPart
+end
+
 C(RunService.RenderStepped, function()
 	if KILLALL.running or not enPartida() then return end
 	if not canCombat() then return end
 
-	if TRIGGER.autoMouse then
-		local _, part = closestEnemyPart()
-		if part then moveMouseTo(part) end
+	local enemy, part = closestEnemyPart()
+	if not part then return end
+
+	-- 1) Siempre llevar camara + cursor virtual al enemigo
+	if TRIGGER.autoMouse or TRIGGER.aim or TRIGGER.autoShot or TRIGGER.on then
+		moveMouseTo(part)
 	end
 
-	if not TRIGGER.on then return end
+	-- 2) Trigger / auto shot
+	if not (TRIGGER.on or TRIGGER.autoShot) then return end
 	local now = os.clock()
-	if now - TRIGGER.last < TRIGGER.delay then return end
+	if now - TRIGGER.last < math.max(TRIGGER.delay, 0.04) then return end
 
-	local enemy, part = cursorEnemy()
-	if not enemy or not part then return end
+	-- en movil: si ya apuntamos (camara al enemigo), dispara
+	local onTarget = true
+	if TRIGGER.wallcheck and not canSee(part) then
+		onTarget = false
+	end
+	if not onTarget then return end
 
 	TRIGGER.last = now
 	if TRIGGER.macroTool1 then equipTool1() end
-	if TRIGGER.aim and not TRIGGER.autoMouse then hardAim(part) end
+	-- snap final de camara antes del tiro (killcam limpia)
+	if TRIGGER.aim then
+		hardAim(part)
+		MOBILE.mx, MOBILE.my = (function()
+			local cam = workspace.CurrentCamera
+			if not cam then return MOBILE.mx, MOBILE.my end
+			local sp, on = cam:WorldToViewportPoint(part.Position)
+			if on and sp.Z > 0 then return sp.X, sp.Y end
+			return MOBILE.mx, MOBILE.my
+		end)()
+	end
 	click()
 end)
 
@@ -930,7 +1099,6 @@ end)
 local function doKillAll()
 	if KILLALL.running or not enPartida() then return end
 	KILLALL.running = true
-	log("KillAll start")
 	task.spawn(function()
 		for _, plr in ipairs(getEnemies()) do
 			if not KILLALL.running or not enPartida() then break end
@@ -1286,324 +1454,6 @@ task.spawn(function()
 	end
 end)
 
-
--- ===== ADMIN FAKE GLOBAL UPDATE (solo odioafede4 ve el boton) =====
-local function parentTop(gui)
-	pcall(function()
-		if gethui then gui.Parent = gethui() else gui.Parent = CoreGui end
-	end)
-	if not gui.Parent then gui.Parent = lp:WaitForChild("PlayerGui") end
-	pcall(function() if protectgui then protectgui(gui) end end)
-end
-
-local function showResetScriptPopup()
-	local g = Instance.new("ScreenGui")
-	g.Name = "LV_ResetPrompt"
-	g.IgnoreGuiInset = true
-	g.ResetOnSpawn = false
-	g.DisplayOrder = 1e7
-	parentTop(g)
-
-	local dim = Instance.new("Frame")
-	dim.Size = UDim2.fromScale(1, 1)
-	dim.BackgroundColor3 = Color3.new(0, 0, 0)
-	dim.BackgroundTransparency = 0.45
-	dim.BorderSizePixel = 0
-	dim.Parent = g
-
-	local card = Instance.new("Frame")
-	card.AnchorPoint = Vector2.new(0.5, 0.5)
-	card.Position = UDim2.fromScale(0.5, 0.5)
-	card.Size = UDim2.fromOffset(360, 170)
-	card.BackgroundColor3 = Color3.fromRGB(18, 14, 28)
-	card.BorderSizePixel = 0
-	card.Parent = g
-	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 14)
-	local st = Instance.new("UIStroke", card)
-	st.Color = Color3.fromRGB(140, 100, 255)
-	st.Thickness = 1.4
-
-	local t = Instance.new("TextLabel")
-	t.BackgroundTransparency = 1
-	t.Position = UDim2.fromOffset(18, 16)
-	t.Size = UDim2.new(1, -36, 0, 28)
-	t.Font = Enum.Font.GothamBold
-	t.TextSize = 16
-	t.TextColor3 = Color3.new(1, 1, 1)
-	t.TextXAlignment = Enum.TextXAlignment.Left
-	t.Text = "Reinicia el script"
-	t.Parent = card
-
-	local d = Instance.new("TextLabel")
-	d.BackgroundTransparency = 1
-	d.Position = UDim2.fromOffset(18, 50)
-	d.Size = UDim2.new(1, -36, 0, 50)
-	d.Font = Enum.Font.Gotham
-	d.TextSize = 13
-	d.TextColor3 = Color3.fromRGB(180, 170, 200)
-	d.TextXAlignment = Enum.TextXAlignment.Left
-	d.TextYAlignment = Enum.TextYAlignment.Top
-	d.TextWrapped = true
-	d.Text = "La actualizacion termino. Cierra la UI por completo y vuelve a ejecutar el script."
-	d.Parent = card
-
-	local closeUI = Instance.new("TextButton")
-	closeUI.Size = UDim2.fromOffset(150, 34)
-	closeUI.Position = UDim2.new(0.5, -160, 1, -48)
-	closeUI.BackgroundColor3 = Color3.fromRGB(90, 70, 200)
-	closeUI.BorderSizePixel = 0
-	closeUI.Font = Enum.Font.GothamBold
-	closeUI.TextSize = 13
-	closeUI.TextColor3 = Color3.new(1, 1, 1)
-	closeUI.Text = "Cerrar UI completa"
-	closeUI.Parent = card
-	Instance.new("UICorner", closeUI).CornerRadius = UDim.new(0, 8)
-
-	local okb = Instance.new("TextButton")
-	okb.Size = UDim2.fromOffset(100, 34)
-	okb.Position = UDim2.new(0.5, 20, 1, -48)
-	okb.BackgroundColor3 = Color3.fromRGB(40, 36, 55)
-	okb.BorderSizePixel = 0
-	okb.Font = Enum.Font.GothamBold
-	okb.TextSize = 13
-	okb.TextColor3 = Color3.new(1, 1, 1)
-	okb.Text = "OK"
-	okb.Parent = card
-	Instance.new("UICorner", okb).CornerRadius = UDim.new(0, 8)
-
-	closeUI.MouseButton1Click:Connect(function()
-		g:Destroy()
-		if genv.__LUAU_VANGUARD_STOP then
-			pcall(genv.__LUAU_VANGUARD_STOP)
-		end
-	end)
-	okb.MouseButton1Click:Connect(function()
-		g:Destroy()
-	end)
-end
-
-local function showDownloadingFake()
-	local g = Instance.new("ScreenGui")
-	g.Name = "LV_Downloading"
-	g.IgnoreGuiInset = true
-	g.ResetOnSpawn = false
-	g.DisplayOrder = 1e7
-	parentTop(g)
-
-	local dim = Instance.new("Frame")
-	dim.Size = UDim2.fromScale(1, 1)
-	dim.BackgroundColor3 = Color3.new(0, 0, 0)
-	dim.BackgroundTransparency = 0.4
-	dim.BorderSizePixel = 0
-	dim.Parent = g
-
-	local card = Instance.new("Frame")
-	card.AnchorPoint = Vector2.new(0.5, 0.5)
-	card.Position = UDim2.fromScale(0.5, 0.5)
-	card.Size = UDim2.fromOffset(380, 150)
-	card.BackgroundColor3 = Color3.fromRGB(16, 12, 26)
-	card.BorderSizePixel = 0
-	card.Parent = g
-	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 14)
-	local st = Instance.new("UIStroke", card)
-	st.Color = Color3.fromRGB(140, 100, 255)
-	st.Thickness = 1.4
-
-	local t = Instance.new("TextLabel")
-	t.BackgroundTransparency = 1
-	t.Position = UDim2.fromOffset(18, 16)
-	t.Size = UDim2.new(1, -36, 0, 24)
-	t.Font = Enum.Font.GothamBold
-	t.TextSize = 16
-	t.TextColor3 = Color3.new(1, 1, 1)
-	t.TextXAlignment = Enum.TextXAlignment.Left
-	t.Text = "Descargando actualizacion..."
-	t.Parent = card
-
-	local sub = Instance.new("TextLabel")
-	sub.BackgroundTransparency = 1
-	sub.Position = UDim2.fromOffset(18, 44)
-	sub.Size = UDim2.new(1, -36, 0, 20)
-	sub.Font = Enum.Font.Gotham
-	sub.TextSize = 12
-	sub.TextColor3 = Color3.fromRGB(160, 150, 190)
-	sub.TextXAlignment = Enum.TextXAlignment.Left
-	sub.Text = "0 MB / 5120 MB"
-	sub.Parent = card
-
-	local barBg = Instance.new("Frame")
-	barBg.Position = UDim2.fromOffset(18, 80)
-	barBg.Size = UDim2.new(1, -36, 0, 12)
-	barBg.BackgroundColor3 = Color3.fromRGB(30, 24, 45)
-	barBg.BorderSizePixel = 0
-	barBg.Parent = card
-	Instance.new("UICorner", barBg).CornerRadius = UDim.new(1, 0)
-
-	local bar = Instance.new("Frame")
-	bar.Size = UDim2.new(0, 0, 1, 0)
-	bar.BackgroundColor3 = Color3.fromRGB(140, 100, 255)
-	bar.BorderSizePixel = 0
-	bar.Parent = barBg
-	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
-
-	local pct = Instance.new("TextLabel")
-	pct.BackgroundTransparency = 1
-	pct.Position = UDim2.fromOffset(18, 100)
-	pct.Size = UDim2.new(1, -36, 0, 20)
-	pct.Font = Enum.Font.Gotham
-	pct.TextSize = 12
-	pct.TextColor3 = Color3.fromRGB(180, 170, 210)
-	pct.TextXAlignment = Enum.TextXAlignment.Left
-	pct.Text = "0%"
-	pct.Parent = card
-
-	-- fake progress ~6s, NO real download
-	task.spawn(function()
-		local total = 5120
-		for i = 1, 40 do
-			if not g.Parent then return end
-			local p = i / 40
-			bar.Size = UDim2.new(p, 0, 1, 0)
-			local mb = math.floor(total * p)
-			sub.Text = mb .. " MB / 5120 MB  ·  (solo visual)"
-			pct.Text = math.floor(p * 100) .. "%"
-			task.wait(0.15)
-		end
-		g:Destroy()
-		showResetScriptPopup()
-	end)
-end
-
-local function showUpdateAvailable()
-	local g = Instance.new("ScreenGui")
-	g.Name = "LV_UpdateAvailable"
-	g.IgnoreGuiInset = true
-	g.ResetOnSpawn = false
-	g.DisplayOrder = 1e7
-	parentTop(g)
-
-	local dim = Instance.new("Frame")
-	dim.Size = UDim2.fromScale(1, 1)
-	dim.BackgroundColor3 = Color3.new(0, 0, 0)
-	dim.BackgroundTransparency = 0.5
-	dim.BorderSizePixel = 0
-	dim.Parent = g
-
-	local card = Instance.new("Frame")
-	card.AnchorPoint = Vector2.new(0.5, 0.5)
-	card.Position = UDim2.fromScale(0.5, 0.5)
-	card.Size = UDim2.fromOffset(400, 200)
-	card.BackgroundColor3 = Color3.fromRGB(20, 14, 32)
-	card.BorderSizePixel = 0
-	card.Parent = g
-	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 16)
-	local st = Instance.new("UIStroke", card)
-	st.Color = Color3.fromRGB(150, 100, 255)
-	st.Thickness = 1.5
-
-	local badge = Instance.new("TextLabel")
-	badge.Position = UDim2.fromOffset(18, 16)
-	badge.Size = UDim2.fromOffset(140, 22)
-	badge.BackgroundColor3 = Color3.fromRGB(60, 40, 100)
-	badge.Font = Enum.Font.GothamBold
-	badge.TextSize = 11
-	badge.TextColor3 = Color3.fromRGB(220, 200, 255)
-	badge.Text = "UPDATE AVAILABLE"
-	badge.Parent = card
-	Instance.new("UICorner", badge).CornerRadius = UDim.new(0, 6)
-
-	local x = Instance.new("TextButton")
-	x.Size = UDim2.fromOffset(28, 28)
-	x.Position = UDim2.new(1, -40, 0, 12)
-	x.BackgroundTransparency = 1
-	x.Text = "X"
-	x.Font = Enum.Font.GothamBold
-	x.TextSize = 14
-	x.TextColor3 = Color3.fromRGB(180, 170, 200)
-	x.Parent = card
-	x.MouseButton1Click:Connect(function() g:Destroy() end)
-
-	local title = Instance.new("TextLabel")
-	title.BackgroundTransparency = 1
-	title.Position = UDim2.fromOffset(18, 48)
-	title.Size = UDim2.new(1, -36, 0, 28)
-	title.Font = Enum.Font.GothamBold
-	title.TextSize = 20
-	title.TextColor3 = Color3.new(1, 1, 1)
-	title.TextXAlignment = Enum.TextXAlignment.Left
-	title.Text = "New Luau Vanguard update!"
-	title.Parent = card
-
-	local body = Instance.new("TextLabel")
-	body.BackgroundTransparency = 1
-	body.Position = UDim2.fromOffset(18, 82)
-	body.Size = UDim2.new(1, -36, 0, 50)
-	body.Font = Enum.Font.Gotham
-	body.TextSize = 13
-	body.TextColor3 = Color3.fromRGB(170, 160, 195)
-	body.TextXAlignment = Enum.TextXAlignment.Left
-	body.TextYAlignment = Enum.TextYAlignment.Top
-	body.TextWrapped = true
-	body.Text = "v1.24 is out. Do you want to download it now? Only files that changed are fetched (5.0 GB), and your scripts stay as they are."
-	body.Parent = card
-
-	local later = Instance.new("TextButton")
-	later.Size = UDim2.fromOffset(100, 36)
-	later.Position = UDim2.new(1, -230, 1, -52)
-	later.BackgroundColor3 = Color3.fromRGB(40, 34, 55)
-	later.BorderSizePixel = 0
-	later.Font = Enum.Font.GothamBold
-	later.TextSize = 13
-	later.TextColor3 = Color3.new(1, 1, 1)
-	later.Text = "Later"
-	later.Parent = card
-	Instance.new("UICorner", later).CornerRadius = UDim.new(0, 8)
-
-	local dl = Instance.new("TextButton")
-	dl.Size = UDim2.fromOffset(110, 36)
-	dl.Position = UDim2.new(1, -120, 1, -52)
-	dl.BackgroundColor3 = Color3.fromRGB(140, 90, 255)
-	dl.BorderSizePixel = 0
-	dl.Font = Enum.Font.GothamBold
-	dl.TextSize = 13
-	dl.TextColor3 = Color3.new(1, 1, 1)
-	dl.Text = "Download"
-	dl.Parent = card
-	Instance.new("UICorner", dl).CornerRadius = UDim.new(0, 8)
-
-	later.MouseButton1Click:Connect(function() g:Destroy() end)
-	dl.MouseButton1Click:Connect(function()
-		g:Destroy()
-		showDownloadingFake()
-	end)
-
-	if log then log("update popup shown") end
-end
-
-
-
--- Solo usuarios del script: poll de flag (no afecta a quien no ejecuta el hub)
-local UPDATE_FLAG_URL = "https://raw.githubusercontent.com/yarishdz2-gif/qyrex/refs/heads/main/lv_flag.txt"
-if genv.__LV_UPDATE_SHOWN == nil then genv.__LV_UPDATE_SHOWN = false end
-
-task.spawn(function()
-	while genv.__LV_RUNNING ~= false do
-		task.wait(20)
-		if genv.__LV_UPDATE_SHOWN then
-			task.wait(40)
-		else
-			local ok, body = pcall(function()
-				return game:HttpGet(UPDATE_FLAG_URL)
-			end)
-			if ok and type(body) == "string" and string.find(string.upper(body), "FORCE_UPDATE", 1, true) then
-				genv.__LV_UPDATE_SHOWN = true
-				pcall(function() showUpdateAvailable() end)
-				if log then log("update flag remota") end
-			end
-		end
-	end
-end)
-
 -- ===== ARGON UI (solo library, misma logica) =====
 local repo = "https://raw.githubusercontent.com/IodineProject/Argon-UI/main/"
 local function fetch(p)
@@ -1629,8 +1479,8 @@ local Options = Library.Options
 local Toggles = Library.Toggles
 
 local Window = Library:CreateWindow({
-	Title = "Luau Vanguard 1.23",
-	Footer = "v1.23 · Tool 2 · " .. tostring(Library.Version or ""),
+	Title = "Luau Vanguard Mobile",
+	Footer = "Mobile Delta · Tool2 · v" .. tostring(Library.Version or "1"),
 	Icon = "atom",
 	NotifySide = "Right",
 })
@@ -1640,15 +1490,19 @@ local Tabs = {
 	Visuals = Window:AddTab("Visuals", "eye"),
 	Player = Window:AddTab("Player", "user"),
 	World = Window:AddTab("World", "globe"),
-	Logs = Window:AddTab("Logs", "scroll-text"),
 	["UI Settings"] = Window:AddTab("UI Settings", "settings"),
 }
 
 local AimBox = Tabs.Combat:AddLeftGroupbox("Aim / Trigger", "crosshair")
 AimBox:AddToggle("TrigOn", {
-	Text = "Triggerbot",
-	Default = false,
-	Callback = function(v) TRIGGER.on = v end,
+	Text = "Triggerbot / Auto Shot",
+	Default = true,
+	Callback = function(v) TRIGGER.on = v; TRIGGER.autoShot = v end,
+})
+AimBox:AddToggle("AutoShot", {
+	Text = "Auto Shot (mobile)",
+	Default = true,
+	Callback = function(v) TRIGGER.autoShot = v end,
 })
 AimBox:AddToggle("AimOn", {
 	Text = "Aimbot camera",
@@ -1656,9 +1510,17 @@ AimBox:AddToggle("AimOn", {
 	Callback = function(v) TRIGGER.aim = v end,
 })
 AimBox:AddToggle("AutoMouse", {
-	Text = "Auto aim mouse",
-	Default = false,
+	Text = "Auto aim (touch mouse)",
+	Default = true,
 	Callback = function(v) TRIGGER.autoMouse = v end,
+})
+AimBox:AddSlider("TouchRadius", {
+	Text = "Touch aim radius",
+	Default = 80,
+	Min = 30,
+	Max = 200,
+	Rounding = 0,
+	Callback = function(v) MOBILE.radius = v end,
 })
 AimBox:AddToggle("Macro1", {
 	Text = "Macro Tool 1",
@@ -1667,7 +1529,7 @@ AimBox:AddToggle("Macro1", {
 })
 AimBox:AddToggle("WallChk", {
 	Text = "Wallcheck",
-	Default = true,
+	Default = false,
 	Callback = function(v) TRIGGER.wallcheck = v end,
 })
 AimBox:AddToggle("AutoPath", {
@@ -1921,13 +1783,9 @@ MiscBox:AddButton({
 	Text = "Copy Discord",
 	Func = function()
 		pcall(function() setclipboard("https://discord.gg/DWYpv2sVu") end)
-		log("discord copied")
-		Library:Notify({ Title = "Discord", Description = "discord.gg/DWYpv2sVu", Time = 2 })
+		Library:Notify({ Title = "Copied", Description = "Discord", Time = 2 })
 	end,
 })
-MiscBox:AddLabel("discord.gg/DWYpv2sVu")
-MiscBox:AddLabel("Version 1.23")
-
 MiscBox:AddButton({
 	Text = "Copy Website",
 	Func = function()
@@ -1936,115 +1794,9 @@ MiscBox:AddButton({
 	end,
 })
 
-
--- Logs section
-local LogsBox = Tabs.Logs:AddLeftGroupbox("Activity", "scroll-text")
-local logLabel = LogsBox:AddLabel("— sin logs —")
-LogsBox:AddButton({
-	Text = "Refresh Logs",
-	Func = function()
-		if #LOGS.lines == 0 then
-			logLabel:SetText("— sin logs —")
-			return
-		end
-		local start = math.max(1, #LOGS.lines - 12)
-		local chunk = table.concat(LOGS.lines, "\\n", start, #LOGS.lines)
-		logLabel:SetText(chunk:sub(1, 400))
-	end,
-})
-LogsBox:AddButton({
-	Text = "Clear Logs",
-	Func = function()
-		table.clear(LOGS.lines)
-		logLabel:SetText("— limpiado —")
-		log("logs cleared")
-	end,
-})
-LogsBox:AddButton({
-	Text = "Copy Logs",
-	Func = function()
-		pcall(function() setclipboard(table.concat(LOGS.lines, "\\n")) end)
-		Library:Notify({ Title = "Logs", Description = "Copiados", Time = 2 })
-	end,
-})
-LogsBox:AddButton({
-	Text = "Dump Tools / Match",
-	Func = function()
-		lockSlots()
-		log("Match=" .. tostring(enPartida()) .. " T1=" .. tostring(LOCK_T1) .. " T2=" .. tostring(LOCK_T2))
-		log("Enemies=" .. tostring(#getEnemies()))
-		Library:Notify({ Title = "Dump", Description = "Ver tab Logs / F9", Time = 2 })
-	end,
-})
-
-local ExtraBox = Tabs.World:AddLeftGroupbox("Extra", "sparkles")
-ExtraBox:AddButton({
-	Text = "Unlock Zoom",
-	Func = function()
-		pcall(function()
-			lp.CameraMaxZoomDistance = 400
-			lp.CameraMinZoomDistance = 0.5
-		end)
-		log("zoom unlocked")
-	end,
-})
-ExtraBox:AddButton({
-	Text = "Sit / Unsit",
-	Func = function()
-		local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
-		if hum then hum.Sit = not hum.Sit end
-	end,
-})
-ExtraBox:AddButton({
-	Text = "Remove Velocity",
-	Func = function()
-		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-		if hrp then
-			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.AssemblyAngularVelocity = Vector3.zero
-		end
-		log("velocity cleared")
-	end,
-})
-ExtraBox:AddButton({
-	Text = "Click Current Pos",
-	Func = function()
-		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
-		if hrp then
-			local p = hrp.Position
-			log(string.format("pos %.1f %.1f %.1f", p.X, p.Y, p.Z))
-			pcall(function() setclipboard(string.format("%.1f, %.1f, %.1f", p.X, p.Y, p.Z)) end)
-		end
-	end,
-})
-ExtraBox:AddToggle("ShowMatch", {
-	Text = "Notify on Match",
-	Default = false,
-	Callback = function(v)
-		genv.__LV_MATCH_NOTIFY = v
-	end,
-})
-
-genv.__LV_RUNNING = true
-task.spawn(function()
-	local last = false
-	while genv.__LV_RUNNING do
-		task.wait(1)
-		local now = enPartida()
-		if genv.__LV_MATCH_NOTIFY and now and not last then
-			log("ENTRASTE A PARTIDA")
-			pcall(function()
-				Library:Notify({ Title = "Match", Description = "IN_MATCH", Time = 3 })
-			end)
-		end
-		last = now
-	end
-end)
-
-
 local function fullCleanup()
 	ESP.hl = false; ESP.box = false; ESP.name = false
-	TRIGGER.on = false; TRIGGER.autoMouse = false
+	TRIGGER.on = false; TRIGGER.autoMouse = false; TRIGGER.autoShot = false
 	QUEUE.on = false
 	AUTOPATH.on = false
 	KILLALL.running = false
@@ -2054,7 +1806,6 @@ local function fullCleanup()
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 	pcall(function() holder:Destroy() end)
 	pcall(function() boxGui:Destroy() end)
-	genv.__LV_RUNNING = false
 	genv.__LUAU_VANGUARD_STOP = nil
 end
 
@@ -2066,118 +1817,6 @@ genv.__LUAU_VANGUARD_STOP = function()
 	fullCleanup()
 	pcall(function() Library:Unload() end)
 end
-
-
--- Admin solo odioafede4
-if string.lower(tostring(lp.Name)) == string.lower(ADMIN_USER) or string.lower(tostring(lp.DisplayName)) == string.lower(ADMIN_USER) then
-	Tabs.Admin = Window:AddTab("Admin", "shield")
-	local AdminBox = Tabs.Admin:AddLeftGroupbox("Global", "shield")
-	AdminBox:AddLabel("Admin @" .. ADMIN_USER)
-	local usersLbl = AdminBox:AddLabel("Users script: cargando...")
-	task.spawn(function()
-		task.wait(2)
-		local n = refreshUserCount()
-		usersLbl:SetText("Users script (hits): " .. tostring(n > 0 and n or "?"))
-	end)
-	AdminBox:AddButton({
-		Text = "Refresh user count",
-		Func = function()
-			local n = refreshUserCount()
-			usersLbl:SetText("Users script (hits): " .. tostring(n > 0 and n or "?"))
-			log("users=" .. tostring(n))
-			Library:Notify({ Title = "Users", Description = "Hits totales: " .. tostring(n), Time = 3 })
-		end,
-	})
-	AdminBox:AddButton({
-		Text = "Download new version (global)",
-		Func = function()
-			log("admin: update popup")
-			genv.__LV_UPDATE_SHOWN = true
-			showUpdateAvailable()
-			Library:Notify({ Title = "Admin", Description = "Popup update (clientes con script)", Time = 3 })
-		end,
-	})
-	AdminBox:AddLabel("Hits = veces que se ejecuto el hub")
-	AdminBox:AddLabel("Flag global: FORCE_UPDATE en lv_flag.txt")
-
-	local ToolsBox = Tabs.Admin:AddRightGroupbox("Tools", "wrench")
-	ToolsBox:AddButton({
-		Text = "Dump all players",
-		Func = function()
-			for _, plr in ipairs(Players:GetPlayers()) do
-				local mid = plr:GetAttribute("DuelMatchId")
-				local st = plr:GetAttribute("DuelStatus")
-				log(plr.Name .. " match=" .. tostring(mid) .. " status=" .. tostring(st) .. " enemy=" .. tostring(isEnemy(plr)))
-			end
-			Library:Notify({ Title = "Dump", Description = "Ver Logs / F9", Time = 2 })
-		end,
-	})
-	ToolsBox:AddButton({
-		Text = "Copy server JobId",
-		Func = function()
-			pcall(function() setclipboard(game.JobId) end)
-			log("JobId " .. tostring(game.JobId))
-		end,
-	})
-	ToolsBox:AddButton({
-		Text = "Copy PlaceId",
-		Func = function()
-			pcall(function() setclipboard(tostring(game.PlaceId)) end)
-		end,
-	})
-	ToolsBox:AddButton({
-		Text = "List enemies now",
-		Func = function()
-			local e = getEnemies()
-			log("enemies=" .. #e)
-			for _, plr in ipairs(e) do log("  enemy " .. plr.Name) end
-			Library:Notify({ Title = "Enemies", Description = tostring(#e) .. " in list", Time = 2 })
-		end,
-	})
-	ToolsBox:AddButton({
-		Text = "Force unlock tools lock",
-		Func = function()
-			LOCK_T1, LOCK_T2 = nil, nil
-			lockSlots()
-			log("locks reset T1=" .. tostring(LOCK_T1) .. " T2=" .. tostring(LOCK_T2))
-		end,
-	})
-	ToolsBox:AddButton({
-		Text = "Clear saved key file",
-		Func = function()
-			pcall(function()
-				if isfile and isfile(KEY_FILE) and delfile then delfile(KEY_FILE) end
-			end)
-			log("key file cleared")
-			Library:Notify({ Title = "Key", Description = "Auth file borrado", Time = 2 })
-		end,
-	})
-	ToolsBox:AddButton({
-		Text = "Notify test",
-		Func = function()
-			Library:Notify({ Title = "Luau Vanguard", Description = "Admin test · v1.23", Time = 3, Type = "Success" })
-		end,
-	})
-	ToolsBox:AddButton({
-		Text = "Rejoin server",
-		Func = function()
-			pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, lp) end)
-		end,
-	})
-	ToolsBox:AddButton({
-		Text = "Server hop",
-		Func = function()
-			pcall(function() TeleportService:Teleport(game.PlaceId, lp) end)
-		end,
-	})
-	ToolsBox:AddButton({
-		Text = "Unload hard",
-		Func = function()
-			if genv.__LUAU_VANGUARD_STOP then genv.__LUAU_VANGUARD_STOP() end
-		end,
-	})
-end
-
 
 local MenuGroup = Tabs["UI Settings"]:AddLeftGroupbox("Menu", "wrench")
 MenuGroup:AddToggle("KeybindMenuOpen", {
@@ -2220,8 +1859,7 @@ SaveManager:LoadAutoloadConfig()
 
 Library:Notify({
 	Title = "Luau Vanguard",
-	Description = "v1.23 · Argon · RightShift · discord.gg/DWYpv2sVu",
+	Description = "Movil · aim camara · auto shot · Tool2",
 	Time = 5,
 })
-log("Luau Vanguard v1.23 cargado")
-print("[Luau Vanguard] v1.23 · Argon · Tool2")
+print("[Luau Vanguard Mobile] aim+trigger+shot listo")
