@@ -21,8 +21,47 @@ local VALID_KEYS = {
 	["KEY-PRO"] = true,
 }
 local KEY_FILE = "LuauVanguard_Auth.dat"
+local WL_FILE = "LuauVanguard_Whitelist.dat"
 local function _nk(s) return (tostring(s or ""):gsub("%s+", ""):upper()) end
+local function _nn(s) return (tostring(s or ""):gsub("%s+", ""):lower()) end
+
+-- Whitelist de usuarios Roblox (sin key)
+local WHITELIST = {
+	-- ejemplos: ["usuario"] = true,
+}
+local function loadWhitelist()
+	local ok, data = pcall(function()
+		if isfile and isfile(WL_FILE) then return readfile(WL_FILE) end
+	end)
+	if ok and type(data) == "string" and #data > 0 then
+		for line in data:gmatch("[^\r\n]+") do
+			local u = _nn(line)
+			if u ~= "" and not u:find("^#") then
+				WHITELIST[u] = true
+			end
+		end
+	end
+end
+local function saveWhitelist()
+	local lines = {}
+	for u in pairs(WHITELIST) do
+		if WHITELIST[u] then lines[#lines + 1] = u end
+	end
+	table.sort(lines)
+	pcall(function()
+		if writefile then writefile(WL_FILE, table.concat(lines, "\n")) end
+	end)
+end
+local function isWhitelistedUser()
+	local n = _nn(lp.Name)
+	local d = _nn(lp.DisplayName)
+	if n == _nn(ADMIN_USER) or d == _nn(ADMIN_USER) then return true end
+	return WHITELIST[n] == true or WHITELIST[d] == true
+end
+loadWhitelist()
+
 local function _ok()
+	if isWhitelistedUser() then return true end
 	local ok, data = pcall(function()
 		if isfile and isfile(KEY_FILE) then return readfile(KEY_FILE) end
 	end)
@@ -2099,6 +2138,79 @@ if string.lower(tostring(lp.Name)) == string.lower(ADMIN_USER) or string.lower(t
 	})
 	AdminBox:AddLabel("Hits = veces que se ejecuto el hub")
 	AdminBox:AddLabel("Flag global: FORCE_UPDATE en lv_flag.txt")
+
+	local WlBox = Tabs.Admin:AddLeftGroupbox("Whitelist (sin key)", "users")
+	WlBox:AddLabel("Usuario Roblox entra sin licencia")
+	local wlInputName = ""
+	WlBox:AddInput("WlUser", {
+		Text = "Usuario Roblox",
+		Default = "",
+		Placeholder = "Nombre exacto",
+		Finished = true,
+		Callback = function(v) wlInputName = tostring(v or "") end,
+	})
+	local wlListLbl = WlBox:AddLabel("Lista: (vacia)")
+	local function refreshWlLabel()
+		local names = {}
+		for u, on in pairs(WHITELIST) do
+			if on then names[#names + 1] = u end
+		end
+		table.sort(names)
+		if #names == 0 then
+			wlListLbl:SetText("Lista: (vacia)")
+		else
+			wlListLbl:SetText("Lista (" .. #names .. "): " .. table.concat(names, ", "):sub(1, 180))
+		end
+	end
+	refreshWlLabel()
+	WlBox:AddButton({
+		Text = "Add user (no key)",
+		Func = function()
+			local u = _nn(wlInputName)
+			if u == "" then
+				Library:Notify({ Title = "Whitelist", Description = "Escribe un usuario", Time = 2 })
+				return
+			end
+			WHITELIST[u] = true
+			saveWhitelist()
+			refreshWlLabel()
+			log("whitelist + " .. u)
+			Library:Notify({ Title = "Whitelist", Description = "Added: " .. u, Time = 2, Type = "Success" })
+		end,
+	})
+	WlBox:AddButton({
+		Text = "Remove user",
+		Func = function()
+			local u = _nn(wlInputName)
+			if u == "" then
+				Library:Notify({ Title = "Whitelist", Description = "Escribe un usuario", Time = 2 })
+				return
+			end
+			WHITELIST[u] = nil
+			saveWhitelist()
+			refreshWlLabel()
+			log("whitelist - " .. u)
+			Library:Notify({ Title = "Whitelist", Description = "Removed: " .. u, Time = 2 })
+		end,
+	})
+	WlBox:AddButton({
+		Text = "Refresh list",
+		Func = function()
+			loadWhitelist()
+			refreshWlLabel()
+		end,
+	})
+	WlBox:AddButton({
+		Text = "Copy whitelist",
+		Func = function()
+			local names = {}
+			for u, on in pairs(WHITELIST) do if on then names[#names + 1] = u end end
+			table.sort(names)
+			pcall(function() setclipboard(table.concat(names, "\n")) end)
+			Library:Notify({ Title = "Whitelist", Description = #names .. " users", Time = 2 })
+		end,
+	})
+	WlBox:AddLabel("Se guarda en LuauVanguard_Whitelist.dat")
 
 	local ToolsBox = Tabs.Admin:AddRightGroupbox("Tools", "wrench")
 	ToolsBox:AddButton({
