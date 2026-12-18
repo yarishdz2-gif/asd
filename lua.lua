@@ -15,20 +15,11 @@ local genv = getgenv()
 if genv.__LUAU_VANGUARD_STOP then pcall(genv.__LUAU_VANGUARD_STOP) end
 
 local ADMIN_USER = "odioafede4"
-local VALID_KEYS = {
-	["KEY-OWNER"] = true,
-	["KEY-WAA"] = true,
-	["KEY-PRO"] = true,
-}
-local KEY_FILE = "LuauVanguard_Auth.dat"
 local WL_FILE = "LuauVanguard_Whitelist.dat"
-local function _nk(s) return (tostring(s or ""):gsub("%s+", ""):upper()) end
 local function _nn(s) return (tostring(s or ""):gsub("%s+", ""):lower()) end
 
--- Whitelist de usuarios Roblox (sin key)
-local WHITELIST = {
-	-- ejemplos: ["usuario"] = true,
-}
+-- Whitelist de usuarios Roblox (admin)
+local WHITELIST = {}
 local function loadWhitelist()
 	local ok, data = pcall(function()
 		if isfile and isfile(WL_FILE) then return readfile(WL_FILE) end
@@ -60,127 +51,7 @@ local function isWhitelistedUser()
 end
 loadWhitelist()
 
-local function _ok()
-	if isWhitelistedUser() then return true end
-	local ok, data = pcall(function()
-		if isfile and isfile(KEY_FILE) then return readfile(KEY_FILE) end
-	end)
-	return ok and data and VALID_KEYS[_nk(data)] == true
-end
-local function _save(key)
-	pcall(function() if writefile then writefile(KEY_FILE, _nk(key)) end end)
-end
 
-if not _ok() then
-	local gate = Instance.new("ScreenGui")
-	gate.Name = "LV_Auth"
-	gate.IgnoreGuiInset = true
-	gate.ResetOnSpawn = false
-	gate.DisplayOrder = 1e5
-	pcall(function()
-		if gethui then gate.Parent = gethui() else gate.Parent = CoreGui end
-	end)
-	if not gate.Parent then gate.Parent = lp:WaitForChild("PlayerGui") end
-
-	local dim = Instance.new("Frame")
-	dim.Size = UDim2.fromScale(1, 1)
-	dim.BackgroundColor3 = Color3.new(0, 0, 0)
-	dim.BackgroundTransparency = 0.4
-	dim.BorderSizePixel = 0
-	dim.Parent = gate
-
-	local box = Instance.new("Frame")
-	box.Size = UDim2.fromOffset(320, 190)
-	box.Position = UDim2.new(0.5, -160, 0.5, -95)
-	box.BackgroundColor3 = Color3.fromRGB(14, 16, 22)
-	box.BorderSizePixel = 0
-	box.Parent = gate
-	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 12)
-	local st = Instance.new("UIStroke", box)
-	st.Color = Color3.fromRGB(100, 90, 255)
-	st.Thickness = 1.2
-
-	local t1 = Instance.new("TextLabel")
-	t1.Size = UDim2.new(1, -24, 0, 26)
-	t1.Position = UDim2.fromOffset(14, 14)
-	t1.BackgroundTransparency = 1
-	t1.Text = "Luau Vanguard"
-	t1.Font = Enum.Font.GothamBold
-	t1.TextSize = 17
-	t1.TextColor3 = Color3.fromRGB(245, 247, 255)
-	t1.TextXAlignment = Enum.TextXAlignment.Left
-	t1.Parent = box
-
-	local t2 = Instance.new("TextLabel")
-	t2.Size = UDim2.new(1, -24, 0, 16)
-	t2.Position = UDim2.fromOffset(14, 42)
-	t2.BackgroundTransparency = 1
-	t2.Text = "Licencia · se guarda automaticamente"
-	t2.Font = Enum.Font.Gotham
-	t2.TextSize = 12
-	t2.TextColor3 = Color3.fromRGB(130, 140, 160)
-	t2.TextXAlignment = Enum.TextXAlignment.Left
-	t2.Parent = box
-
-	local input = Instance.new("TextBox")
-	input.Size = UDim2.new(1, -28, 0, 40)
-	input.Position = UDim2.fromOffset(14, 70)
-	input.BackgroundColor3 = Color3.fromRGB(24, 28, 38)
-	input.PlaceholderText = "Ingresa tu licencia..."
-	input.Text = ""
-	input.Font = Enum.Font.Gotham
-	input.TextSize = 14
-	input.TextColor3 = Color3.new(1, 1, 1)
-	input.ClearTextOnFocus = false
-	input.Parent = box
-	Instance.new("UICorner", input).CornerRadius = UDim.new(0, 8)
-
-	local err = Instance.new("TextLabel")
-	err.Size = UDim2.new(1, -28, 0, 14)
-	err.Position = UDim2.fromOffset(14, 116)
-	err.BackgroundTransparency = 1
-	err.Text = ""
-	err.Font = Enum.Font.Gotham
-	err.TextSize = 11
-	err.TextColor3 = Color3.fromRGB(255, 100, 120)
-	err.TextXAlignment = Enum.TextXAlignment.Left
-	err.Parent = box
-
-	local go = Instance.new("TextButton")
-	go.Size = UDim2.new(1, -28, 0, 38)
-	go.Position = UDim2.fromOffset(14, 136)
-	go.BackgroundColor3 = Color3.fromRGB(90, 80, 220)
-	go.Text = "Desbloquear"
-	go.Font = Enum.Font.GothamBold
-	go.TextSize = 14
-	go.TextColor3 = Color3.new(1, 1, 1)
-	go.AutoButtonColor = false
-	go.Parent = box
-	Instance.new("UICorner", go).CornerRadius = UDim.new(0, 8)
-
-	local passed, bind = false, Instance.new("BindableEvent")
-	local function try()
-		local k = _nk(input.Text)
-		if VALID_KEYS[k] then
-			_save(k)
-			passed = true
-			err.Text = "OK"
-			err.TextColor3 = Color3.fromRGB(80, 220, 140)
-			task.wait(0.15)
-			gate:Destroy()
-			bind:Fire()
-		else
-			err.Text = "Licencia invalida"
-			err.TextColor3 = Color3.fromRGB(255, 100, 120)
-		end
-	end
-	go.MouseButton1Click:Connect(try)
-	input.FocusLost:Connect(function(enter)
-		if enter then try() end
-	end)
-	bind.Event:Wait()
-	if not passed then return end
-end
 
 local LOGS = { lines = {}, max = 80 }
 local function log(msg)
@@ -2255,13 +2126,14 @@ if string.lower(tostring(lp.Name)) == string.lower(ADMIN_USER) or string.lower(t
 		end,
 	})
 	ToolsBox:AddButton({
-		Text = "Clear saved key file",
+		Text = "Clear whitelist file",
 		Func = function()
 			pcall(function()
-				if isfile and isfile(KEY_FILE) and delfile then delfile(KEY_FILE) end
+				if isfile and isfile(WL_FILE) and delfile then delfile(WL_FILE) end
 			end)
-			log("key file cleared")
-			Library:Notify({ Title = "Key", Description = "Auth file borrado", Time = 2 })
+			table.clear(WHITELIST)
+			log("whitelist cleared")
+			Library:Notify({ Title = "Whitelist", Description = "Archivo borrado", Time = 2 })
 		end,
 	})
 	ToolsBox:AddButton({
